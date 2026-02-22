@@ -14,8 +14,36 @@
     <div class="app-shell">
       <main class="map-stage" aria-label="Timeline map stage">
         <header class="topbar">
-          <h1>East Asia Timeline</h1>
-          <p>Scroll to zoom, drag to pan, click a period for details.</p>
+          <div class="topbar-row">
+            <div>
+              <h1>East Asia Timeline</h1>
+              <p>Scroll to zoom, drag to pan, click a period for details.</p>
+            </div>
+            <div class="settings-wrap">
+              <button id="settings-button" class="settings-button" type="button" aria-expanded="false" aria-controls="settings-popover">
+                Settings
+              </button>
+              <section id="settings-popover" class="settings-popover is-hidden" aria-label="Timeline settings">
+                <label class="setting-item">
+                  <input id="setting-wheel-zoom" type="checkbox" />
+                  Enable wheel zoom
+                </label>
+                <label class="setting-item">
+                  <input id="setting-invert-wheel" type="checkbox" />
+                  Invert wheel direction
+                </label>
+                <label class="setting-item">
+                  <input id="setting-lock-zoom-popup" type="checkbox" />
+                  Lock zoom when popup is open
+                </label>
+                <label class="setting-item setting-range">
+                  Wheel zoom speed
+                  <input id="setting-wheel-speed" type="range" min="4" max="24" step="1" />
+                  <span id="setting-wheel-speed-value" class="setting-value">8%</span>
+                </label>
+              </section>
+            </div>
+          </div>
         </header>
 
         <section class="svg-wrap">
@@ -60,6 +88,9 @@
                 mask="url(#spotlight-mask)"
               ></rect>
             </g>
+          </svg>
+          <svg id="axes-overlay" class="axes-overlay" aria-hidden="true">
+            <g id="axes-layer"></g>
           </svg>
 
           <section id="info-popup" class="info-popup is-hidden" aria-live="polite" aria-label="Selected period details">

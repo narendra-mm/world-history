@@ -2,6 +2,8 @@ const DATA_URL = "./data/east_asia.json";
 
 const svg = document.getElementById("timeline-svg");
 const svgWrap = document.querySelector(".svg-wrap");
+const axesOverlay = document.getElementById("axes-overlay");
+const axesLayer = document.getElementById("axes-layer");
 const gridLayer = document.getElementById("grid-layer");
 const boxesLayer = document.getElementById("boxes-layer");
 const selectionOutline = document.getElementById("selection-outline");
@@ -19,6 +21,23 @@ const panelImage = document.getElementById("panel-image");
 const panelLink = document.getElementById("panel-link");
 const infoPopup = document.getElementById("info-popup");
 const popupClose = document.getElementById("popup-close");
+const settingsButton = document.getElementById("settings-button");
+const settingsPopover = document.getElementById("settings-popover");
+const settingWheelZoom = document.getElementById("setting-wheel-zoom");
+const settingInvertWheel = document.getElementById("setting-invert-wheel");
+const settingLockZoomPopup = document.getElementById("setting-lock-zoom-popup");
+const settingWheelSpeed = document.getElementById("setting-wheel-speed");
+const settingWheelSpeedValue = document.getElementById("setting-wheel-speed-value");
+
+const SETTINGS_STORAGE_KEY = "timelineSettings.v1";
+const DEFAULT_SETTINGS = {
+  wheelZoomEnabled: true,
+  invertWheelDirection: false,
+  lockZoomOnPopup: true,
+  wheelZoomStep: 8
+};
+const AXES_TOP_STRIP = 30;
+const AXES_LEFT_STRIP = 96;
 
 const state = {
   data: null,
@@ -31,7 +50,9 @@ const state = {
   viewBox: { x: 0, y: 0, width: 5200, height: 650 },
   initialViewBox: { x: 0, y: 0, width: 5200, height: 650 },
   timeline: { yearMin: -3000, yearMax: 2000, xMin: 0, xMax: 5200 },
-  wikiRequestId: 0
+  wikiRequestId: 0,
+  settings: { ...DEFAULT_SETTINGS },
+  layerAnchors: []
 };
 
 const SVGN = "http://www.w3.org/2000/svg";
@@ -49,6 +70,7 @@ init().catch((err) => {
 });
 
 async function init() {
+  initializeSettings();
   const response = await fetch(DATA_URL, { cache: "no-store" });
   if (!response.ok) {
     throw new Error(`Failed to load ${DATA_URL} (${response.status})`);
@@ -63,6 +85,7 @@ async function init() {
   computeWorldAndTimelineBounds();
   setViewBox(state.worldBounds);
   syncCanvasRects();
+  syncAxesOverlaySize();
   renderGrid();
   renderBoxes();
   bindEvents();
@@ -123,6 +146,26 @@ function computeWorldAndTimelineBounds() {
     xMin: minX,
     xMax: maxX
   };
+  state.layerAnchors = buildLayerAnchors();
+}
+
+function buildLayerAnchors() {
+  const byLayer = new Map();
+  for (const feature of state.features) {
+    const layer = String(feature.layer ?? "timeline");
+    const centerY = feature.geometry.y + (feature.geometry.h / 2);
+    const current = byLayer.get(layer) ?? { total: 0, count: 0 };
+    current.total += centerY;
+    current.count += 1;
+    byLayer.set(layer, current);
+  }
+
+  return [...byLayer.entries()]
+    .map(([layer, info]) => ({
+      layer,
+      y: info.total / Math.max(1, info.count)
+    }))
+    .sort((a, b) => a.y - b.y);
 }
 
 function setViewBox(box) {
@@ -173,6 +216,13 @@ function syncCanvasRects() {
   dimOverlay.setAttribute("y", String(y));
   dimOverlay.setAttribute("width", String(width));
   dimOverlay.setAttribute("height", String(height));
+}
+
+function syncAxesOverlaySize() {
+  const rect = svgWrap.getBoundingClientRect();
+  const width = Math.max(1, Math.round(rect.width));
+  const height = Math.max(1, Math.round(rect.height));
+  axesOverlay.setAttribute("viewBox", `0 0 ${width} ${height}`);
 }
 
 function renderBoxes() {
@@ -234,14 +284,26 @@ function bindEvents() {
   svg.addEventListener("pointercancel", onPointerEnd);
   svg.addEventListener("dblclick", onDoubleClickReset);
   window.addEventListener("resize", () => {
+    syncAxesOverlaySize();
     renderGrid();
     if (state.currentSelection) {
       positionPopup(state.currentSelection);
     }
   });
   popupClose.addEventListener("click", clearSelection);
+  settingsButton.addEventListener("click", onSettingsToggle);
+  document.addEventListener("pointerdown", onDocumentPointerDown);
+  settingWheelZoom.addEventListener("change", onSettingsInputChange);
+  settingInvertWheel.addEventListener("change", onSettingsInputChange);
+  settingLockZoomPopup.addEventListener("change", onSettingsInputChange);
+  settingWheelSpeed.addEventListener("input", onSettingsInputChange);
+  settingWheelSpeed.addEventListener("change", onSettingsInputChange);
 
   document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !settingsPopover.classList.contains("is-hidden")) {
+      closeSettingsPopover();
+      return;
+    }
     if (event.key.toLowerCase() === "r") {
       resetView();
     }
@@ -252,7 +314,7 @@ function bindEvents() {
 }
 
 function onDoubleClickReset(event) {
-  if (state.currentSelection) {
+  if (isZoomLocked()) {
     return;
   }
   event.preventDefault();
@@ -260,7 +322,7 @@ function onDoubleClickReset(event) {
 }
 
 function resetView() {
-  if (state.currentSelection) {
+  if (isZoomLocked()) {
     return;
   }
   setViewBox({ ...state.initialViewBox });
@@ -324,13 +386,17 @@ function onPointerEnd(event) {
 }
 
 function onWheelZoom(event) {
-  if (state.currentSelection) {
-    return;
-  }
   event.preventDefault();
 
+  if (!state.settings.wheelZoomEnabled || isZoomLocked()) {
+    return;
+  }
+
   const point = clientToSvgPoint(event.clientX, event.clientY);
-  const zoomScale = event.deltaY > 0 ? 1.08 : 0.92;
+  const wheelDirection = event.deltaY > 0 ? 1 : -1;
+  const direction = state.settings.invertWheelDirection ? -wheelDirection : wheelDirection;
+  const zoomStep = clamp(state.settings.wheelZoomStep / 100, 0.04, 0.24);
+  const zoomScale = direction > 0 ? (1 + zoomStep) : (1 - zoomStep);
 
   const nextWidth = state.viewBox.width * zoomScale;
   const nextHeight = state.viewBox.height * zoomScale;
@@ -363,52 +429,100 @@ function clientToSvgPoint(clientX, clientY) {
 }
 
 function renderGrid() {
-  const frag = document.createDocumentFragment();
-  const { yearMin, yearMax } = state.timeline;
-  const axisY = state.worldBounds.y + 68;
-  const y1 = axisY;
-  const y2 = state.worldBounds.y + state.worldBounds.height - 24;
+  gridLayer.replaceChildren();
 
-  const pxPerYear = state.viewBox.width / Math.max(1, (yearMax - yearMin));
-  const targetPx = 120;
-  const rawStep = targetPx / pxPerYear;
-  const majorStep = chooseNiceStep(rawStep);
+  const viewport = axesOverlay.viewBox.baseVal;
+  const viewportWidth = viewport.width;
+  const viewportHeight = viewport.height;
+  if (viewportWidth <= 1 || viewportHeight <= 1) {
+    return;
+  }
+
+  const frag = document.createDocumentFragment();
+
+  const leftStrip = document.createElementNS(SVGN, "rect");
+  leftStrip.setAttribute("x", "0");
+  leftStrip.setAttribute("y", "0");
+  leftStrip.setAttribute("width", String(AXES_LEFT_STRIP));
+  leftStrip.setAttribute("height", String(viewportHeight));
+  leftStrip.setAttribute("class", "axes-strip");
+  frag.appendChild(leftStrip);
+
+  const topStrip = document.createElementNS(SVGN, "rect");
+  topStrip.setAttribute("x", "0");
+  topStrip.setAttribute("y", "0");
+  topStrip.setAttribute("width", String(viewportWidth));
+  topStrip.setAttribute("height", String(AXES_TOP_STRIP));
+  topStrip.setAttribute("class", "axes-strip");
+  frag.appendChild(topStrip);
+
+  const borderX = makeLine(0, AXES_TOP_STRIP, viewportWidth, AXES_TOP_STRIP, "axes-border");
+  const borderY = makeLine(AXES_LEFT_STRIP, 0, AXES_LEFT_STRIP, viewportHeight, "axes-border");
+  frag.appendChild(borderX);
+  frag.appendChild(borderY);
+
+  const startYear = xToYear(state.viewBox.x);
+  const endYear = xToYear(state.viewBox.x + state.viewBox.width);
+  const visibleYearSpan = Math.max(1, Math.abs(endYear - startYear));
+  const pxPerYear = (viewportWidth - AXES_LEFT_STRIP) / visibleYearSpan;
+  const majorStep = chooseNiceStep(130 / Math.max(pxPerYear, 0.01));
   const minorStep = majorStep / 2;
 
-  const minorStart = Math.ceil(yearMin / minorStep) * minorStep;
-  for (let year = minorStart; year <= yearMax; year += minorStep) {
+  const yearFrom = Math.min(startYear, endYear);
+  const yearTo = Math.max(startYear, endYear);
+
+  const minorStart = Math.ceil(yearFrom / minorStep) * minorStep;
+  for (let year = minorStart; year <= yearTo; year += minorStep) {
     if (Math.abs(year % majorStep) < 0.0001) {
       continue;
     }
-    const x = yearToX(year);
-    const line = makeLine(x, y1, x, y2, "year-line minor");
-    frag.appendChild(line);
+    const sx = worldToScreenX(yearToX(year), viewportWidth);
+    if (sx < AXES_LEFT_STRIP || sx > viewportWidth) {
+      continue;
+    }
+    frag.appendChild(makeLine(sx, AXES_TOP_STRIP, sx, viewportHeight, "axes-rule minor"));
   }
 
-  const majorStart = Math.ceil(yearMin / majorStep) * majorStep;
-  for (let year = majorStart; year <= yearMax; year += majorStep) {
-    const x = yearToX(year);
-    const line = makeLine(x, y1, x, y2, "year-line major");
-    frag.appendChild(line);
+  const majorStart = Math.ceil(yearFrom / majorStep) * majorStep;
+  for (let year = majorStart; year <= yearTo; year += majorStep) {
+    const sx = worldToScreenX(yearToX(year), viewportWidth);
+    if (sx < AXES_LEFT_STRIP || sx > viewportWidth) {
+      continue;
+    }
+    frag.appendChild(makeLine(sx, AXES_TOP_STRIP, sx, viewportHeight, "axes-rule major"));
 
     const label = document.createElementNS(SVGN, "text");
-    label.setAttribute("x", String(x + 8));
-    label.setAttribute("y", String(axisY - 14));
-    label.setAttribute("class", "year-label");
+    label.setAttribute("x", String(sx + 3));
+    label.setAttribute("y", "19");
+    label.setAttribute("class", "axes-label");
     label.textContent = formatYear(year);
     frag.appendChild(label);
   }
 
-  const axisLine = makeLine(
-    state.worldBounds.x,
-    axisY,
-    state.worldBounds.x + state.worldBounds.width,
-    axisY,
-    "axis-line"
-  );
-  frag.appendChild(axisLine);
+  const rowStepWorld = chooseNiceStep(state.viewBox.height / 8);
+  const rowStart = Math.ceil(state.viewBox.y / rowStepWorld) * rowStepWorld;
+  for (let y = rowStart; y <= state.viewBox.y + state.viewBox.height; y += rowStepWorld) {
+    const sy = worldToScreenY(y, viewportHeight);
+    if (sy < AXES_TOP_STRIP || sy > viewportHeight) {
+      continue;
+    }
+    frag.appendChild(makeLine(AXES_LEFT_STRIP, sy, viewportWidth, sy, "axes-rule minor"));
+  }
 
-  gridLayer.replaceChildren(frag);
+  for (const anchor of state.layerAnchors) {
+    const sy = worldToScreenY(anchor.y, viewportHeight);
+    if (sy < AXES_TOP_STRIP + 8 || sy > viewportHeight - 4) {
+      continue;
+    }
+    const layerLabel = document.createElementNS(SVGN, "text");
+    layerLabel.setAttribute("x", "8");
+    layerLabel.setAttribute("y", String(sy + 3));
+    layerLabel.setAttribute("class", "axes-label layer");
+    layerLabel.textContent = anchor.layer.replaceAll("_", " ").toUpperCase();
+    frag.appendChild(layerLabel);
+  }
+
+  axesLayer.replaceChildren(frag);
 }
 
 function makeLine(x1, y1, x2, y2, className) {
@@ -443,6 +557,20 @@ function yearToX(year) {
   const { yearMin, yearMax, xMin, xMax } = state.timeline;
   const ratio = (year - yearMin) / Math.max(1, yearMax - yearMin);
   return xMin + ratio * (xMax - xMin);
+}
+
+function xToYear(x) {
+  const { yearMin, yearMax, xMin, xMax } = state.timeline;
+  const ratio = (x - xMin) / Math.max(1, (xMax - xMin));
+  return yearMin + ratio * (yearMax - yearMin);
+}
+
+function worldToScreenX(worldX, viewportWidth) {
+  return ((worldX - state.viewBox.x) / state.viewBox.width) * viewportWidth;
+}
+
+function worldToScreenY(worldY, viewportHeight) {
+  return ((worldY - state.viewBox.y) / state.viewBox.height) * viewportHeight;
 }
 
 function selectFeature(feature) {
@@ -495,6 +623,97 @@ function showPopup() {
 
 function hidePopup() {
   infoPopup.classList.add("is-hidden");
+}
+
+function initializeSettings() {
+  state.settings = loadSettings();
+  applySettingsToUI();
+}
+
+function loadSettings() {
+  try {
+    const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
+    if (!raw) {
+      return { ...DEFAULT_SETTINGS };
+    }
+    const parsed = JSON.parse(raw);
+    return {
+      wheelZoomEnabled: Boolean(parsed.wheelZoomEnabled ?? DEFAULT_SETTINGS.wheelZoomEnabled),
+      invertWheelDirection: Boolean(parsed.invertWheelDirection ?? DEFAULT_SETTINGS.invertWheelDirection),
+      lockZoomOnPopup: Boolean(parsed.lockZoomOnPopup ?? DEFAULT_SETTINGS.lockZoomOnPopup),
+      wheelZoomStep: clamp(
+        Number(parsed.wheelZoomStep ?? DEFAULT_SETTINGS.wheelZoomStep),
+        4,
+        24
+      )
+    };
+  } catch (_error) {
+    return { ...DEFAULT_SETTINGS };
+  }
+}
+
+function saveSettings() {
+  try {
+    localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(state.settings));
+  } catch (_error) {
+    // Ignore storage errors silently (e.g. private browsing quotas).
+  }
+}
+
+function applySettingsToUI() {
+  settingWheelZoom.checked = state.settings.wheelZoomEnabled;
+  settingInvertWheel.checked = state.settings.invertWheelDirection;
+  settingLockZoomPopup.checked = state.settings.lockZoomOnPopup;
+  settingWheelSpeed.value = String(state.settings.wheelZoomStep);
+  settingWheelSpeedValue.textContent = `${state.settings.wheelZoomStep}%`;
+  const wheelControlsDisabled = !state.settings.wheelZoomEnabled;
+  settingInvertWheel.disabled = wheelControlsDisabled;
+  settingWheelSpeed.disabled = wheelControlsDisabled;
+  settingWheelSpeedValue.style.opacity = wheelControlsDisabled ? "0.55" : "1";
+}
+
+function onSettingsInputChange() {
+  state.settings.wheelZoomEnabled = settingWheelZoom.checked;
+  state.settings.invertWheelDirection = settingInvertWheel.checked;
+  state.settings.lockZoomOnPopup = settingLockZoomPopup.checked;
+  state.settings.wheelZoomStep = clamp(Number(settingWheelSpeed.value), 4, 24);
+  applySettingsToUI();
+  saveSettings();
+}
+
+function onSettingsToggle() {
+  const isOpen = !settingsPopover.classList.contains("is-hidden");
+  if (isOpen) {
+    closeSettingsPopover();
+  } else {
+    openSettingsPopover();
+  }
+}
+
+function openSettingsPopover() {
+  settingsPopover.classList.remove("is-hidden");
+  settingsButton.setAttribute("aria-expanded", "true");
+}
+
+function closeSettingsPopover() {
+  settingsPopover.classList.add("is-hidden");
+  settingsButton.setAttribute("aria-expanded", "false");
+}
+
+function onDocumentPointerDown(event) {
+  const target = event.target;
+  if (!(target instanceof Node)) {
+    return;
+  }
+  if (!settingsPopover.classList.contains("is-hidden")) {
+    if (!settingsPopover.contains(target) && !settingsButton.contains(target)) {
+      closeSettingsPopover();
+    }
+  }
+}
+
+function isZoomLocked() {
+  return state.settings.lockZoomOnPopup && Boolean(state.currentSelection);
 }
 
 function positionPopup(feature) {
