@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      name="description"
+      content="Interactive East Asia timeline map rendered in SVG with pan, zoom, and Wikipedia context panel."
+    />
+    <title>World History Timeline Map</title>
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <main class="map-stage" aria-label="Timeline map stage">
+        <header class="topbar">
+          <h1>East Asia Timeline</h1>
+          <p>Scroll to zoom, drag to pan, click a period for details.</p>
+        </header>
+
+        <section class="svg-wrap">
+          <svg
+            id="timeline-svg"
+            class="timeline-svg"
+            viewBox="0 0 5200 650"
+            preserveAspectRatio="xMidYMid meet"
+            role="img"
+            aria-labelledby="timeline-title timeline-desc"
+          >
+            <title id="timeline-title">East Asia historical timeline map</title>
+            <desc id="timeline-desc">
+              Pan and zoom the timeline. Select historical periods to read details and
+              Wikipedia summaries.
+            </desc>
+
+            <defs>
+              <mask id="spotlight-mask">
+                <rect id="spotlight-mask-bg" x="0" y="0" width="0" height="0" fill="white"></rect>
+                <rect id="spotlight-hole" x="0" y="0" width="0" height="0" rx="0" fill="black"></rect>
+              </mask>
+            </defs>
+
+            <rect id="canvas-bg" class="canvas-bg" x="0" y="0" width="5200" height="650"></rect>
+
+            <g id="grid-layer" class="grid-layer" aria-hidden="true"></g>
+            <g id="boxes-layer" class="boxes-layer"></g>
+
+            <g id="selection-layer" class="selection-layer" aria-hidden="true">
+              <rect id="selection-outline" class="selection-outline" x="0" y="0" width="0" height="0"></rect>
+            </g>
+
+            <g id="overlay-layer" class="overlay-layer" aria-hidden="true">
+              <rect
+                id="dim-overlay"
+                x="0"
+                y="0"
+                width="0"
+                height="0"
+                class="dim-overlay"
+                mask="url(#spotlight-mask)"
+              ></rect>
+            </g>
+          </svg>
+
+          <section id="info-popup" class="info-popup is-hidden" aria-live="polite" aria-label="Selected period details">
+            <button id="popup-close" class="popup-close" type="button" aria-label="Close details popup">Close</button>
+            <h2 id="panel-title">Select a period</h2>
+            <p id="panel-years" class="panel-years">Click a timeline box to inspect details.</p>
+            <figure id="panel-figure" class="panel-figure is-hidden">
+              <img id="panel-image" alt="" loading="lazy" decoding="async" />
+            </figure>
+            <p id="panel-summary" class="panel-summary">
+              The popup will show metadata from JSON plus a Wikipedia summary and thumbnail.
+            </p>
+            <p id="panel-error" class="panel-error" hidden></p>
+            <a id="panel-link" class="panel-link" href="#" target="_blank" rel="noopener noreferrer" hidden>
+              More info on Wikipedia
+            </a>
+          </section>
+        </section>
+      </main>
+    </div>
+
+    <noscript>
+      <p class="no-script">This project requires JavaScript to render the interactive timeline.</p>
+    </noscript>
+
+    <script src="./app.js" type="module"></script>
+  </body>
+</html>
